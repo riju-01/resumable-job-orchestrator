@@ -1,0 +1,641 @@
+{
+  "info": {
+    "name": "Resumable Simulation Pipeline",
+    "description": "Full test collection for the Resumable Agentic Simulation Pipeline API.\n\nRun requests in order within each folder — later requests depend on IDs from earlier ones.\n\nVariables `base_url`, `job_id`, and `pipeline_id` are set automatically via test scripts.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8000" },
+    { "key": "job_id", "value": "" },
+    { "key": "long_job_id", "value": "" },
+    { "key": "pipeline_id", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "0 — Health Check",
+      "item": [
+        {
+          "name": "GET /health",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/health"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns ok', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('ok');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1 — Core Job Lifecycle",
+      "item": [
+        {
+          "name": "1.1 Submit short job",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"simulation\",\n  \"payload\": { \"steps\": 10, \"simulation_type\": \"generic\" },\n  \"priority\": 3,\n  \"max_retries\": 2\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Has job id', () => pm.expect(body.id).to.be.a('string'));",
+                  "pm.test('Status is PENDING', () => pm.expect(body.status).to.eql('PENDING'));",
+                  "pm.test('Priority is 3', () => pm.expect(body.priority).to.eql(3));",
+                  "pm.collectionVariables.set('job_id', body.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.2 Get job status (wait for completion)",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/jobs/{{job_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Job ID matches', () => pm.expect(body.id).to.eql(pm.collectionVariables.get('job_id')));",
+                  "pm.test('Has valid status', () => {",
+                  "  pm.expect(['PENDING','RUNNING','COMPLETED','FAILED','PAUSED','CANCELLED']).to.include(body.status);",
+                  "});",
+                  "pm.test('Progress is a number', () => pm.expect(body.progress).to.be.a('number'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.3 List all jobs",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/jobs"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Has jobs array', () => pm.expect(body.jobs).to.be.an('array'));",
+                  "pm.test('Has total count', () => pm.expect(body.total).to.be.a('number'));",
+                  "pm.test('At least 1 job', () => pm.expect(body.total).to.be.at.least(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.4 List jobs filtered by status",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{base_url}}/jobs?status=COMPLETED",
+              "host": ["{{base_url}}"],
+              "path": ["jobs"],
+              "query": [{ "key": "status", "value": "COMPLETED" }]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('All returned jobs are COMPLETED', () => {",
+                  "  body.jobs.forEach(j => pm.expect(j.status).to.eql('COMPLETED'));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.5 Get non-existent job (404)",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/jobs/00000000-0000-0000-0000-000000000000"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2 — Pause / Resume / Cancel",
+      "item": [
+        {
+          "name": "2.1 Submit long job (for pause/cancel)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"simulation\",\n  \"payload\": { \"steps\": 500, \"simulation_type\": \"fluid_dynamics\" },\n  \"priority\": 5\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('long_job_id', body.id);",
+                  "pm.test('Job created', () => pm.expect(body.status).to.eql('PENDING'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.2 Pause the running job",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/{{long_job_id}}/pause"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// Wait 2 seconds for the job to start running",
+                  "setTimeout(() => {}, 2000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const status = pm.response.code;",
+                  "pm.test('Status 200 or 409 (if not RUNNING yet)', () => {",
+                  "  pm.expect([200, 409]).to.include(status);",
+                  "});",
+                  "if (status === 200) {",
+                  "  const body = pm.response.json();",
+                  "  pm.test('desired_state is PAUSE', () => pm.expect(body.desired_state).to.eql('PAUSE'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.3 Check job is PAUSED",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/jobs/{{long_job_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Status is PAUSED or transitioning', () => {",
+                  "  pm.expect(['PAUSED','RUNNING']).to.include(body.status);",
+                  "});",
+                  "if (body.status === 'PAUSED') {",
+                  "  pm.test('Has checkpoint', () => pm.expect(body.checkpoint).to.not.be.null);",
+                  "  pm.test('Progress > 0', () => pm.expect(body.progress).to.be.above(0));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.4 Resume the paused job",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/{{long_job_id}}/resume"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const status = pm.response.code;",
+                  "pm.test('Status 200 or 409', () => {",
+                  "  pm.expect([200, 409]).to.include(status);",
+                  "});",
+                  "if (status === 200) {",
+                  "  const body = pm.response.json();",
+                  "  pm.test('Status is PENDING (re-enqueued)', () => pm.expect(body.status).to.eql('PENDING'));",
+                  "  pm.test('desired_state is RUN', () => pm.expect(body.desired_state).to.eql('RUN'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.5 Submit another long job (for cancel)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"simulation\",\n  \"payload\": { \"steps\": 500 },\n  \"priority\": 5\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('long_job_id', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.6 Cancel the job",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/{{long_job_id}}/cancel"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('desired_state is CANCEL', () => pm.expect(body.desired_state).to.eql('CANCEL'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.7 Verify job is CANCELLED",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/jobs/{{long_job_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Job is CANCELLED or transitioning', () => {",
+                  "  pm.expect(['CANCELLED','RUNNING','PENDING']).to.include(body.status);",
+                  "});",
+                  "pm.test('Progress < 1.0', () => pm.expect(body.progress).to.be.below(1));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.8 Cancel already-cancelled job (409)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/{{long_job_id}}/cancel"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// May be 409 if already cancelled, or 200 if still transitioning",
+                  "pm.test('Status 200 or 409', () => {",
+                  "  pm.expect([200, 409]).to.include(pm.response.code);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3 — Priority & Backpressure",
+      "item": [
+        {
+          "name": "3.1 Submit high-priority job (priority 0)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"simulation\",\n  \"payload\": { \"steps\": 10 },\n  \"priority\": 0\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Priority is 0', () => pm.expect(pm.response.json().priority).to.eql(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.2 Submit low-priority job (priority 10)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"simulation\",\n  \"payload\": { \"steps\": 10 },\n  \"priority\": 10\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Priority is 10', () => pm.expect(pm.response.json().priority).to.eql(10));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.3 Submit invalid priority (should fail)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"simulation\",\n  \"priority\": 15\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 422 (validation error)', () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4 — Level 3: LLM DAG Decomposition",
+      "item": [
+        {
+          "name": "4.1 Decompose NL instruction into DAG",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/decompose",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"instruction\": \"Run a fluid dynamics simulation: first generate the mesh, then run the CFD solver, then post-process the results, and finally generate a summary report.\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const status = pm.response.code;",
+                  "pm.test('Status 201 or 502 (if no API key)', () => {",
+                  "  pm.expect([201, 502]).to.include(status);",
+                  "});",
+                  "if (status === 201) {",
+                  "  const body = pm.response.json();",
+                  "  pm.test('Has pipeline_id', () => pm.expect(body.pipeline_id).to.be.a('string'));",
+                  "  pm.test('Has jobs array', () => pm.expect(body.jobs).to.be.an('array'));",
+                  "  pm.test('At least 2 sub-jobs', () => pm.expect(body.jobs.length).to.be.at.least(2));",
+                  "  pm.test('Jobs have depends_on', () => {",
+                  "    body.jobs.forEach(j => pm.expect(j).to.have.property('depends_on'));",
+                  "  });",
+                  "  pm.test('At least one root (no deps)', () => {",
+                  "    const roots = body.jobs.filter(j => j.depends_on.length === 0);",
+                  "    pm.expect(roots.length).to.be.at.least(1);",
+                  "  });",
+                  "  pm.collectionVariables.set('pipeline_id', body.pipeline_id);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.2 Get pipeline status",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/jobs/pipeline/{{pipeline_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const status = pm.response.code;",
+                  "if (status === 200) {",
+                  "  const body = pm.response.json();",
+                  "  pm.test('Has pipeline_id', () => pm.expect(body.pipeline_id).to.be.a('string'));",
+                  "  pm.test('Has sub_jobs', () => pm.expect(body.sub_jobs).to.be.an('array'));",
+                  "  pm.test('Has progress', () => pm.expect(body.progress).to.be.a('number'));",
+                  "  pm.test('Status is valid', () => {",
+                  "    pm.expect(['PENDING','RUNNING','COMPLETED','FAILED']).to.include(body.status);",
+                  "  });",
+                  "} else {",
+                  "  pm.test('404 if no pipeline_id set', () => pm.expect(status).to.eql(404));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.3 Get non-existent pipeline (404)",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/jobs/pipeline/00000000-0000-0000-0000-000000000000"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.4 Decompose empty instruction (should fail)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/decompose",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 422 (validation error)', () => pm.response.to.have.status(422));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5 — Edge Cases",
+      "item": [
+        {
+          "name": "5.1 Pause a non-existent job (404)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/00000000-0000-0000-0000-000000000000/pause"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.2 Resume a non-existent job (404)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/00000000-0000-0000-0000-000000000000/resume"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.3 Cancel a non-existent job (404)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/00000000-0000-0000-0000-000000000000/cancel"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 404', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.4 Submit job with empty body (defaults)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 201 (uses defaults)', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Default type is simulation', () => pm.expect(body.type).to.eql('simulation'));",
+                  "pm.test('Default priority is 5', () => pm.expect(body.priority).to.eql(5));",
+                  "pm.test('Default max_retries is 3', () => pm.expect(body.max_retries).to.eql(3));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.5 Pause a PENDING job (409)",
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/jobs/{{job_id}}/pause"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// job_id from step 1.1 should be COMPLETED by now",
+                  "pm.test('Status 409 (cannot pause non-RUNNING)', () => pm.response.to.have.status(409));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
